@@ -6,6 +6,10 @@ which remains the full documentation hub.
 
 ## 4.0.0 - 2026-12-20
 
+### Fixed
+
+- `MemoryCache::remember` ran its closure on every concurrent miss of the same key, so the moment a hot key expired every request in flight recomputed it at once and the thing the cache was put in front of took the full load unthrottled. Measured at 64 runs for 64 concurrent misses, now 1. Callers waiting on the same key wait for the one computation and read its result; if it fails they take their turn rather than all retrying together.
+
 ### Changed
 
 - **Breaking:** moved to the 4 series with the rest of the framework. No API

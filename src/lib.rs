@@ -108,6 +108,8 @@ pub struct MemoryCache {
     deletes: Arc<AtomicU64>,
     /// Operations since the last amortized expiry sweep.
     since_sweep: Arc<AtomicU64>,
+    /// One gate per key being computed, so a miss is computed once.
+    inflight: Arc<RwLock<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
 }
 
 /// Operations between amortized expiry sweeps.
@@ -162,6 +164,7 @@ impl MemoryCache {
             sets: Arc::new(AtomicU64::new(0)),
             deletes: Arc::new(AtomicU64::new(0)),
             since_sweep: Arc::new(AtomicU64::new(0)),
+            inflight: Arc::new(RwLock::new(HashMap::new())),
         }
     }
 
@@ -175,6 +178,7 @@ impl MemoryCache {
             sets: Arc::new(AtomicU64::new(0)),
             deletes: Arc::new(AtomicU64::new(0)),
             since_sweep: Arc::new(AtomicU64::new(0)),
+            inflight: Arc::new(RwLock::new(HashMap::new())),
         }
     }
 
@@ -188,13 +192,34 @@ impl MemoryCache {
         validate_cache_key(key)?;
         validate_ttl(Some(ttl))?;
 
-        // Try to get from cache
         if let Some(value) = self.get::<T>(key).await? {
             return Ok(value);
         }
 
-        // Execute closure and cache result
-        let value = f().await?;
+        // One computation per key. Without this, every request that arrives
+        // while a cold key is being filled runs the closure too, so the
+        // moment a hot key expires the thing behind the cache takes the
+        // full unthrottled load it was put there to absorb.
+        let gate = {
+            let mut inflight = self.inflight.write().await;
+            inflight
+                .entry(key.to_string())
+                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+                .clone()
+        };
+        let _held = gate.lock().await;
+
+        // The task that held the gate may have filled it.
+        if let Some(value) = self.get::<T>(key).await? {
+            self.inflight.write().await.remove(key);
+            return Ok(value);
+        }
+
+        let computed = f().await;
+        // Drop the gate's entry either way: a waiter still holding the same
+        // Arc rechecks the cache, and one arriving later finds the value.
+        self.inflight.write().await.remove(key);
+        let value = computed?;
         self.set(key, &value, Some(ttl)).await?;
         Ok(value)
     }
