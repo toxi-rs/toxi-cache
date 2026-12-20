@@ -10,11 +10,18 @@ which remains the full documentation hub.
 
 - `MemoryCache::remember` ran its closure on every concurrent miss of the same key, so the moment a hot key expired every request in flight recomputed it at once and the thing the cache was put in front of took the full load unthrottled. Measured at 64 runs for 64 concurrent misses, now 1. Callers waiting on the same key wait for the one computation and read its result; if it fails they take their turn rather than all retrying together.
 
+- `MemoryCache` had no ceiling. 200,000 entries went in and 200,000 stayed, for 54 MB resident, and since the keys are whatever the caller passed in that is a memory leak with a denial of service on the end of it. It holds 10,000 entries now and evicts to stay there: the same 200,000 inserts finish at 9 MB resident. `MemoryCache::builder().capacity(n)` picks another ceiling, `.eviction(EvictionPolicy::Fifo)` another policy. The default policy is CLOCK second chance, an approximation of least recently used that costs a read nothing but an atomic bit, so reads still run on the read lock and do not serialise against each other.
+
+- The expiry sweep was a `retain` over the whole store under the write lock, so one get in every 1024 paid for a scan of everything. At 300,000 entries that get took 8.3 ms while the median took 340 ns, and the cost grows with the store, so the cliff gets worse as the cache fills. Expiries now sit in a heap keyed on deadline and tagged with the generation of the write that set them, so a sweep pops only entries that are actually due, at most 64 per write, and a key re-set with a longer TTL is not killed by the deadline of the value it replaced. Gets do not sweep at all any more. The same 300,000 entry run has a p99.9 of 1.0 us and a worst get of 13 us.
+
 ### Changed
 
-- **Breaking:** moved to the 4 series with the rest of the framework. No API
-  change in this crate. The whole set shares one major version so a 4.x
-  facade never pulls a 3.x part.
+- **Breaking:** `CacheStats` carries an `evictions` count, so a value built
+  by struct literal needs the extra field. It is how you tell a cache that is
+  working from one whose capacity is too small for its working set.
+
+- **Breaking:** moved to the 4 series with the rest of the framework. The
+  whole set shares one major version so a 4.x facade never pulls a 3.x part.
 
 ## 3.1.3 - 2026-12-17
 

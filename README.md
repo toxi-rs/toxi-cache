@@ -29,8 +29,26 @@ you keep two subsystems out of each other's keyspace on one Redis.
 `MemoryCache` is per process. It is not shared between workers and it does
 not survive a restart, so use it for computed values you can afford to lose,
 not for sessions behind more than one instance. Its default TTL is an hour
-when you pass `None`. Expired entries go on read, and the whole map is swept
-once every 1024 operations.
+when you pass `None`.
+
+It holds 10,000 entries and evicts to stay there, so a key a caller controls
+cannot grow it without end. The default policy is CLOCK second chance, which
+approximates least recently used without making a read take the write lock.
+Both are yours to set:
+
+```rust
+use toxi_cache::{EvictionPolicy, MemoryCache};
+
+let cache = MemoryCache::builder()
+    .capacity(100_000)
+    .eviction(EvictionPolicy::Fifo)
+    .build();
+```
+
+`cache.stats().evictions` counts what the ceiling has cost you; a number
+climbing with every request means the working set is larger than the
+capacity. Expired entries go on read, and a write sweeps the ones whose TTL
+has passed, never the whole map.
 
 Caching whole HTTP responses is `toxi-middleware`'s `CacheLayer`, not this.
 
