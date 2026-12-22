@@ -324,4 +324,7 @@ mod tests {
 mod prose {
     #[doc = include_str!("../README.md")]
     pub struct Readme;
+
+    #[doc = include_str!("../docs/writing-a-backend.md")]
+    pub struct WritingABackend;
 }
