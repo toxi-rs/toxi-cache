@@ -155,12 +155,40 @@ impl Cache for RedisCache {
 
     async fn flush(&self) -> Result<()> {
         let mut conn = self.connection().await?;
-            
+
         let _: () = redis::cmd("FLUSHDB")
             .query_async(&mut conn)
             .await?;
-            
+
         Ok(())
+    }
+
+    /// SCAN and delete, rather than FLUSHDB. Scanning is cooperative, so a
+    /// large keyspace does not block the server the way `KEYS` would.
+    async fn flush_prefix(&self, prefix: &str) -> Result<()> {
+        let mut conn = self.connection().await?;
+        let pattern = format!("{}*", escape_glob(prefix));
+        let mut cursor: u64 = 0;
+
+        loop {
+            let (next, keys): (u64, Vec<String>) = redis::cmd("SCAN")
+                .arg(cursor)
+                .arg("MATCH")
+                .arg(&pattern)
+                .arg("COUNT")
+                .arg(500)
+                .query_async(&mut conn)
+                .await?;
+
+            if !keys.is_empty() {
+                let _: () = redis::cmd("DEL").arg(&keys).query_async(&mut conn).await?;
+            }
+
+            cursor = next;
+            if cursor == 0 {
+                return Ok(());
+            }
+        }
     }
 }
 
@@ -174,4 +202,17 @@ mod tests {
         let result = RedisCache::with_default_ttl("redis://127.0.0.1/", Duration::from_secs(0));
         assert!(result.is_err());
     }
+}
+
+/// A namespace is a literal, and SCAN takes a glob, so the characters that
+/// mean something to the matcher have to be escaped.
+fn escape_glob(literal: &str) -> String {
+    let mut out = String::with_capacity(literal.len());
+    for c in literal.chars() {
+        if matches!(c, '*' | '?' | '[' | ']' | '\\' | '^' | '-') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
 }

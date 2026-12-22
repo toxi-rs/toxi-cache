@@ -6,6 +6,10 @@ which remains the full documentation hub.
 
 ## 4.0.0 - 2026-12-20
 
+### Security
+
+- Clearing one namespace emptied the whole store. `NamespacedCache::flush` delegated straight to the backend's `flush`, which on `RedisCache` is `FLUSHDB`, so an application calling `flush` on a cache it had namespaced to keep out of everyone else's way deleted every key in that Redis database, including other applications' sessions and queues. `flush` on a namespaced cache now clears that namespace and nothing else, through a new `Cache::flush_prefix`. The trailing colon is part of the prefix, so `users` does not take `users_archive` with it. On Redis it is a cursor-based `SCAN` and `DEL` rather than `KEYS`, so a large keyspace does not block the server. A backend that does not implement `flush_prefix` refuses instead of falling back to clearing everything, because a namespace is a promise that the rest of the store belongs to someone else.
+
 ### Fixed
 
 - `MemoryCache::remember` ran its closure on every concurrent miss of the same key, so the moment a hot key expired every request in flight recomputed it at once and the thing the cache was put in front of took the full load unthrottled. Measured at 64 runs for 64 concurrent misses, now 1. Callers waiting on the same key wait for the one computation and read its result; if it fails they take their turn rather than all retrying together.

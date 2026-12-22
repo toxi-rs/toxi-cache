@@ -93,6 +93,9 @@ pub enum CacheError {
     /// Redis error
     #[error("redis error: {0}")]
     Redis(#[from] ::redis::RedisError),
+    /// The backend cannot do what was asked of it.
+    #[error("unsupported: {0}")]
+    Unsupported(String),
 }
 
 /// Cache result type alias
@@ -163,6 +166,19 @@ pub trait Cache: Send + Sync {
     /// On [`RedisCache`] this is `FLUSHDB`, which empties the whole Redis
     /// database rather than only the keys this cache wrote.
     async fn flush(&self) -> Result<()>;
+
+    /// Drop every key under `prefix`, leaving the rest.
+    ///
+    /// This is what [`NamespacedCache::flush`] calls, so a backend that
+    /// does not implement it refuses rather than clearing everything. A
+    /// namespace is a promise that the rest of the store is someone
+    /// else's.
+    async fn flush_prefix(&self, prefix: &str) -> Result<()> {
+        let _ = prefix;
+        Err(CacheError::Unsupported(
+            "this backend cannot clear one namespace".to_string(),
+        ))
+    }
 }
 
 /// Counters from a [`MemoryCache`]. See [`MemoryCache::stats`].
@@ -224,9 +240,8 @@ pub struct CacheStats {
 /// # }
 /// ```
 ///
-/// `get`, `set`, `delete` and `exists` are prefixed. `flush` is not: it
-/// goes straight through, so flushing a namespaced [`RedisCache`] still
-/// empties the whole Redis database.
+/// `get`, `set`, `delete` and `exists` are prefixed, and so is `flush`,
+/// which clears this namespace and leaves the rest of the store alone.
 pub struct NamespacedCache<C> {
     namespace: String,
     inner: C,
@@ -270,8 +285,14 @@ impl<C: Cache> Cache for NamespacedCache<C> {
         self.inner.exists(&self.key(key)).await
     }
 
+    /// Clears this namespace only. The rest of the store belongs to
+    /// whoever else is using it.
     async fn flush(&self) -> Result<()> {
-        self.inner.flush().await
+        self.inner.flush_prefix(&format!("{}:", self.namespace)).await
+    }
+
+    async fn flush_prefix(&self, prefix: &str) -> Result<()> {
+        self.inner.flush_prefix(&self.key(prefix)).await
     }
 }
 

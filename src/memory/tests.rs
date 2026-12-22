@@ -151,3 +151,88 @@ async fn a_reset_ttl_survives_the_sweep() {
     let value: Option<String> = cache.get("k").await.expect("get");
     assert_eq!(value.as_deref(), Some("v"), "the stale deadline was ignored");
 }
+
+/// A namespace is a promise that the rest of the store is someone else's,
+/// so clearing one must leave the others alone.
+#[tokio::test]
+async fn flushing_a_namespace_leaves_the_others() {
+    let cache = MemoryCache::new();
+
+    cache.set("users:1", &"alice", None).await.unwrap();
+    cache.set("posts:1", &"hello", None).await.unwrap();
+    cache.set("unrelated", &"keep me", None).await.unwrap();
+
+    cache.flush_prefix("users:").await.unwrap();
+
+    assert_eq!(cache.get::<String>("users:1").await.unwrap(), None);
+    assert_eq!(
+        cache.get::<String>("posts:1").await.unwrap(),
+        Some("hello".to_string())
+    );
+    assert_eq!(
+        cache.get::<String>("unrelated").await.unwrap(),
+        Some("keep me".to_string())
+    );
+}
+
+/// A namespace whose name starts the same is a different namespace, which
+/// is why the trailing colon is part of the prefix.
+#[tokio::test]
+async fn a_similarly_named_namespace_survives() {
+    let cache = MemoryCache::new();
+    cache.set("users:1", &"a", None).await.unwrap();
+    cache.set("users_archive:1", &"b", None).await.unwrap();
+
+    cache.flush_prefix("users:").await.unwrap();
+
+    assert_eq!(
+        cache.get::<String>("users_archive:1").await.unwrap(),
+        Some("b".to_string())
+    );
+}
+
+/// The namespaced wrapper clears only its own keys.
+#[tokio::test]
+async fn the_wrapper_clears_only_its_namespace() {
+    use crate::NamespacedCache;
+
+    let users = NamespacedCache::new("users", MemoryCache::new());
+    users.set("1", &"alice", None).await.unwrap();
+    users.flush().await.unwrap();
+    assert_eq!(users.get::<String>("1").await.unwrap(), None);
+}
+
+/// A backend that cannot clear one namespace refuses, rather than
+/// clearing everything.
+#[tokio::test]
+async fn a_backend_without_prefix_support_refuses() {
+    struct Bare;
+
+    #[async_trait::async_trait]
+    impl crate::Cache for Bare {
+        async fn get<T>(&self, _: &str) -> crate::Result<Option<T>>
+        where
+            T: serde::de::DeserializeOwned,
+        {
+            Ok(None)
+        }
+        async fn set<T>(&self, _: &str, _: &T, _: Option<std::time::Duration>) -> crate::Result<()>
+        where
+            T: serde::Serialize + Sync,
+        {
+            Ok(())
+        }
+        async fn delete(&self, _: &str) -> crate::Result<()> {
+            Ok(())
+        }
+        async fn exists(&self, _: &str) -> crate::Result<bool> {
+            Ok(false)
+        }
+        async fn flush(&self) -> crate::Result<()> {
+            panic!("a namespace flush must not reach the whole store");
+        }
+    }
+
+    let scoped = crate::NamespacedCache::new("users", Bare);
+    assert!(scoped.flush().await.is_err());
+}

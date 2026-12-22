@@ -380,6 +380,12 @@ impl Cache for MemoryCache {
         store.clear();
         Ok(())
     }
+
+    async fn flush_prefix(&self, prefix: &str) -> Result<()> {
+        let mut store = self.store.write().await;
+        store.remove_prefix(prefix);
+        Ok(())
+    }
 }
 
 #[cfg(test)]

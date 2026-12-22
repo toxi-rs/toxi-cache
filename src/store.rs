@@ -175,6 +175,12 @@ impl Store {
         self.compact();
     }
 
+    /// Drop every key under `prefix`, leaving the rest.
+    pub(crate) fn remove_prefix(&mut self, prefix: &str) {
+        self.map.retain(|k, _| !k.starts_with(prefix));
+        self.compact();
+    }
+
     pub(crate) fn clear(&mut self) {
         self.map.clear();
         self.ring.clear();
