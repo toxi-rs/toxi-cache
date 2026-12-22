@@ -7,6 +7,27 @@ use std::sync::Arc;
 use std::time::Instant;
 
 /// How a full cache picks the entry to drop.
+///
+/// ```rust
+/// use toxi_cache::{Cache, EvictionPolicy, MemoryCache};
+///
+/// # #[tokio::main]
+/// # async fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// let cache = MemoryCache::builder().capacity(3).build();
+/// for k in ["a", "b", "c"] {
+///     cache.set(k, &"v", None).await?;
+/// }
+///
+/// let _hot: Option<String> = cache.get("a").await?;
+/// cache.set("d", &"v", None).await?;
+///
+/// assert!(cache.exists("a").await?, "the read gave it a second chance");
+/// assert!(!cache.exists("b").await?, "the cold one went instead");
+/// # Ok(())
+/// # }
+/// ```
+///
+/// `#[non_exhaustive]`, so match with a `_` arm.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum EvictionPolicy {

@@ -1,4 +1,13 @@
-//! In-process cache backend.
+//! The in-process backend: [`MemoryCache`], bounded and TTL aware.
+//!
+//! Holds [`DEFAULT_CAPACITY`] entries unless told otherwise and evicts to
+//! stay there, by [`EvictionPolicy`]. Expiry is lazy on read plus a
+//! bounded sweep per write, so no single operation pays for the size of
+//! the store.
+//!
+//! Eviction and expiry are different things and are counted separately:
+//! [`CacheStats::evictions`](crate::CacheStats::evictions) counts only
+//! entries the capacity pushed out.
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -19,7 +28,47 @@ pub use crate::store::EvictionPolicy;
 /// [`MemoryCache::builder`] when the working set is genuinely larger.
 pub const DEFAULT_CAPACITY: usize = 10_000;
 
-/// In-memory cache implementation
+/// A bounded in-process cache.
+///
+/// In this process only: not shared between workers behind a load
+/// balancer, and gone on restart. Use it for computed values you can
+/// afford to recompute, not for sessions behind more than one instance.
+///
+/// ```rust
+/// use std::time::Duration;
+/// use toxi_cache::{Cache, EvictionPolicy, MemoryCache};
+///
+/// # #[tokio::main]
+/// # async fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// let cache = MemoryCache::builder()
+///     .capacity(100_000)
+///     .eviction(EvictionPolicy::Lru)
+///     .default_ttl(Duration::from_secs(300))
+///     .build();
+///
+/// cache.set("user:1", &"Alice", None).await?;
+/// assert_eq!(cache.len().await, 1);
+///
+/// let user: Option<String> = cache.get("user:1").await?;
+/// assert_eq!(user.as_deref(), Some("Alice"));
+/// assert_eq!(cache.stats().hits, 1);
+/// # Ok(())
+/// # }
+/// ```
+///
+/// # The bound is a count of entries, not of bytes
+///
+/// [`DEFAULT_CAPACITY`] is 10,000. That is a few megabytes of small values
+/// and a great deal more of large ones, so set the capacity to match the
+/// shape of what you are storing. Without any ceiling, a key space a
+/// caller can reach is a memory leak with a denial of service on the end
+/// of it.
+///
+/// # remember
+///
+/// [`MemoryCache::remember`] is the read-through path, and the only thing
+/// here that keeps a herd of concurrent misses from recomputing the same
+/// cold key at once.
 pub struct MemoryCache {
     store: Arc<RwLock<Store>>,
     default_ttl: Option<Duration>,
@@ -100,18 +149,27 @@ impl MemoryCache {
         Self::builder().build()
     }
 
-    /// Create a new in-memory cache with a custom default TTL
+    /// The same, with another TTL for writes that pass `None`.
     pub fn with_default_ttl(ttl: Duration) -> Self {
         Self::builder().default_ttl(ttl).build()
     }
 
     /// Configure capacity, eviction policy and default TTL.
     ///
-    /// ```rust,ignore
+    /// ```rust
+    /// use toxi_cache::{EvictionPolicy, MemoryCache};
+    ///
+    /// # fn main() {
     /// let cache = MemoryCache::builder()
     ///     .capacity(100_000)
     ///     .eviction(EvictionPolicy::Lru)
     ///     .build();
+    /// assert_eq!(cache.capacity(), 100_000);
+    ///
+    /// // None on a set then means no expiry, rather than one hour.
+    /// let forever = MemoryCache::builder().without_default_ttl().build();
+    /// # let _ = forever;
+    /// # }
     /// ```
     pub fn builder() -> MemoryCacheBuilder {
         MemoryCacheBuilder::default()
@@ -132,7 +190,52 @@ impl MemoryCache {
         self.len().await == 0
     }
 
-    /// Remember a value, executing the closure if not cached
+    /// Read through: the cached value, or compute it, store it and return it.
+    ///
+    /// One computation per key, however many callers arrive at a cold key
+    /// at once. That is the reason to use this over `get` then `set`:
+    /// without it, the moment a hot key expires every request in flight
+    /// recomputes it together and whatever the cache was put in front of
+    /// takes the full unthrottled load.
+    ///
+    /// ```rust
+    /// use std::sync::atomic::{AtomicU64, Ordering};
+    /// use std::sync::Arc;
+    /// use std::time::Duration;
+    /// use toxi_cache::{CacheError, MemoryCache};
+    ///
+    /// # #[tokio::main]
+    /// # async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// let cache = Arc::new(MemoryCache::new());
+    /// let calls = Arc::new(AtomicU64::new(0));
+    ///
+    /// let mut waiting = Vec::new();
+    /// for _ in 0..64 {
+    ///     let cache = cache.clone();
+    ///     let calls = calls.clone();
+    ///     waiting.push(tokio::spawn(async move {
+    ///         cache.remember("report", Duration::from_secs(60), || async move {
+    ///             calls.fetch_add(1, Ordering::Relaxed);
+    ///             tokio::time::sleep(Duration::from_millis(50)).await;
+    ///             Ok::<_, CacheError>("expensive".to_string())
+    ///         }).await
+    ///     }));
+    /// }
+    /// for task in waiting {
+    ///     task.await??;
+    /// }
+    ///
+    /// assert_eq!(calls.load(Ordering::Relaxed), 1);
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// Callers that arrive while a key is being computed wait for that one
+    /// computation and read its result. If it fails they take their turn
+    /// rather than all retrying together.
+    ///
+    /// The TTL is required and must be non-zero, since this has to write
+    /// something.
     pub async fn remember<T, F, Fut>(&self, key: &str, ttl: Duration, f: F) -> Result<T>
     where
         T: Serialize + for<'de> Deserialize<'de> + Send + Sync,
@@ -174,7 +277,12 @@ impl MemoryCache {
         Ok(value)
     }
 
-    /// Snapshot in-memory cache operation counters.
+    /// A snapshot of the counters. See [`CacheStats`].
+    ///
+    /// `stats().evictions` is the one to watch: it counts entries the
+    /// capacity pushed out, never entries that expired, so a number
+    /// climbing with traffic means the working set is larger than the
+    /// capacity.
     pub fn stats(&self) -> CacheStats {
         CacheStats {
             hits: self.hits.load(Ordering::Relaxed),
@@ -275,157 +383,4 @@ impl Cache for MemoryCache {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::CacheError;
-
-    #[tokio::test]
-    async fn test_set_and_get() {
-        let cache = MemoryCache::new();
-
-        cache.set("key1", &"value1", None).await.unwrap();
-        let value: Option<String> = cache.get("key1").await.unwrap();
-
-        assert_eq!(value, Some("value1".to_string()));
-    }
-
-    #[tokio::test]
-    async fn test_expiration() {
-        let cache = MemoryCache::new();
-
-        cache.set("key1", &"value1", Some(Duration::from_millis(100))).await.unwrap();
-        tokio::time::sleep(Duration::from_millis(200)).await;
-
-        let value: Option<String> = cache.get("key1").await.unwrap();
-        assert_eq!(value, None);
-    }
-
-    #[tokio::test]
-    async fn test_expired_entry_evicts_lazily() {
-        let cache = MemoryCache::new();
-
-        cache.set("short", &"v", Some(Duration::from_millis(20))).await.unwrap();
-        tokio::time::sleep(Duration::from_millis(50)).await;
-
-        // Expired reads miss and remove the entry without scanning the store.
-        let value: Option<String> = cache.get("short").await.unwrap();
-        assert_eq!(value, None);
-        assert_eq!(cache.len().await, 0);
-
-        // Live entries are unaffected by neighboring expiries.
-        cache.set("live", &"v", None).await.unwrap();
-        assert!(cache.exists("live").await.unwrap());
-    }
-
-    #[tokio::test]
-    async fn test_remember() {
-        let cache = MemoryCache::new();
-        let mut call_count = 0;
-
-        let value = cache.remember("key1", Duration::from_secs(60), || async {
-            call_count += 1;
-            Ok::<_, CacheError>("computed".to_string())
-        }).await.unwrap();
-
-        assert_eq!(value, "computed");
-        assert_eq!(call_count, 1);
-
-        // Second call should use cache
-        let value2 = cache.remember("key1", Duration::from_secs(60), || async {
-            call_count += 1;
-            Ok::<_, CacheError>("computed".to_string())
-        }).await.unwrap();
-
-        assert_eq!(value2, "computed");
-        assert_eq!(call_count, 1); // Should not increment
-    }
-
-    #[tokio::test]
-    async fn test_reject_empty_key() {
-        let cache = MemoryCache::new();
-        let result = cache.set("", &"value", None).await;
-        assert!(result.is_err());
-    }
-
-    #[tokio::test]
-    async fn test_reject_zero_ttl() {
-        let cache = MemoryCache::new();
-        let result = cache
-            .set("k", &"value", Some(Duration::from_secs(0)))
-            .await;
-        assert!(result.is_err());
-    }
-
-    #[tokio::test]
-    async fn test_memory_cache_stats() {
-        let cache = MemoryCache::new();
-        cache.set("k", &"v", None).await.expect("set");
-        let _v: Option<String> = cache.get("k").await.expect("get");
-        let _missing: Option<String> = cache.get("missing").await.expect("get");
-        cache.delete("k").await.expect("delete");
-
-        let stats = cache.stats();
-        assert_eq!(stats.sets, 1);
-        assert_eq!(stats.hits, 1);
-        assert_eq!(stats.misses, 1);
-        assert_eq!(stats.deletes, 1);
-        assert_eq!(stats.evictions, 0);
-    }
-
-    #[tokio::test]
-    async fn default_capacity_is_a_ceiling() {
-        let cache = MemoryCache::new();
-        for i in 0..(DEFAULT_CAPACITY + 5_000) {
-            cache.set(&format!("key:{i}"), &"v", None).await.expect("set");
-        }
-
-        assert_eq!(cache.len().await, DEFAULT_CAPACITY);
-        assert!(!cache.exists("key:0").await.unwrap(), "the cold key went");
-        assert!(cache.exists("key:14999").await.unwrap(), "the newest stayed");
-        assert_eq!(cache.stats().evictions, 5_000);
-    }
-
-    #[tokio::test]
-    async fn capacity_and_policy_are_configurable() {
-        let cache = MemoryCache::builder()
-            .capacity(4)
-            .eviction(EvictionPolicy::Fifo)
-            .default_ttl(Duration::from_secs(30))
-            .build();
-        assert_eq!(cache.capacity(), 4);
-
-        for i in 0..100 {
-            cache.set(&format!("k{i}"), &i, None).await.expect("set");
-        }
-        assert_eq!(cache.len().await, 4);
-        let newest: Option<u32> = cache.get("k99").await.expect("get");
-        assert_eq!(newest, Some(99));
-    }
-
-    #[tokio::test]
-    async fn a_read_entry_outlives_a_cold_one() {
-        let cache = MemoryCache::builder().capacity(3).build();
-        for k in ["a", "b", "c"] {
-            cache.set(k, &"v", None).await.expect("set");
-        }
-        let _hot: Option<String> = cache.get("a").await.expect("get");
-        cache.set("d", &"v", None).await.expect("set");
-
-        assert!(cache.exists("a").await.unwrap(), "read gave it a second chance");
-        assert!(!cache.exists("b").await.unwrap());
-    }
-
-    #[tokio::test]
-    async fn a_reset_ttl_survives_the_sweep() {
-        let cache = MemoryCache::builder().capacity(1_000).build();
-        cache.set("k", &"v", Some(Duration::from_millis(30))).await.expect("set");
-        cache.set("k", &"v", Some(Duration::from_secs(300))).await.expect("set");
-        tokio::time::sleep(Duration::from_millis(60)).await;
-
-        for i in 0..200 {
-            cache.set(&format!("filler{i}"), &"v", None).await.expect("set");
-        }
-        let value: Option<String> = cache.get("k").await.expect("get");
-        assert_eq!(value.as_deref(), Some("v"), "the stale deadline was ignored");
-    }
-}
+mod tests;

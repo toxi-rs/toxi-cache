@@ -14,6 +14,11 @@ which remains the full documentation hub.
 
 - The expiry sweep was a `retain` over the whole store under the write lock, so one get in every 1024 paid for a scan of everything. At 300,000 entries that get took 8.3 ms while the median took 340 ns, and the cost grows with the store, so the cliff gets worse as the cache fills. Expiries now sit in a heap keyed on deadline and tagged with the generation of the write that set them, so a sweep pops only entries that are actually due, at most 64 per write, and a key re-set with a longer TTL is not killed by the deadline of the value it replaced. Gets do not sweep at all any more. The same 300,000 entry run has a p99.9 of 1.0 us and a worst get of 13 us.
 
+### Added
+
+- `MemoryCache::capacity`, `len` and `is_empty`, and `DEFAULT_CAPACITY` as a public constant. Whether the cache is at its ceiling is the question the eviction count raises, and nothing could answer it without a count of what is actually held.
+- `MemoryCacheBuilder::without_default_ttl`, so a write that passes `None` means no expiry rather than the one hour default.
+
 ### Changed
 
 - **Breaking:** `CacheStats` carries an `evictions` count, so a value built
