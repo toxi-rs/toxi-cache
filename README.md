@@ -223,7 +223,7 @@ warm(&MemoryCache::new()).await
 
 ## More
 
-- [docs/writing-a-backend.md](docs/writing-a-backend.md): implement
+- [docs/writing-a-backend.md](https://github.com/toxi-rs/toxi-cache/blob/main/docs/writing-a-backend.md): implement
   `Cache` for your own store.
 - To cache whole HTTP responses, use `CacheLayer` from `toxi-middleware`.
 
