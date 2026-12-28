@@ -1,9 +1,7 @@
-//! The Redis backend. Shared between processes, and it outlives them.
+//! The Redis backend, shared between processes.
 //!
-//! Values are stored as serde JSON strings, so what is in Redis is
-//! readable from anything that can parse JSON. One multiplexed connection
-//! is established lazily and shared from then on, so every operation goes
-//! over one socket rather than paying a handshake per cache hit.
+//! Values are stored as JSON strings. One connection is opened on first
+//! use and shared.
 
 use async_trait::async_trait;
 use redis::{Client, AsyncCommands};
@@ -31,21 +29,14 @@ use crate::{validate_cache_key, validate_ttl, Cache, Result};
 ///
 /// The default TTL for a write that passes `None` is one hour.
 ///
-/// # Two things to know
+/// TTLs are rounded down to whole seconds, with a minimum of one.
 ///
-/// **The TTL resolution is one second.** `set` uses `SETEX` and rounds
-/// down to whole seconds with a floor of one, so a TTL of 400 milliseconds
-/// becomes one second rather than disappearing.
+/// [`flush`](Cache::flush) empties the whole Redis database. Wrap the
+/// cache in a [`NamespacedCache`](crate::NamespacedCache) to clear only
+/// your own keys.
 ///
-/// **[`flush`](Cache::flush) is `FLUSHDB`.** It empties the whole Redis
-/// database, not just the keys this cache wrote, so it will take a queue,
-/// a rate limiter or somebody's sessions with it. Give the cache a
-/// database of its own, or delete your keys by pattern and leave `flush`
-/// alone.
-///
-/// There are no [`CacheStats`](crate::CacheStats) here. Redis keeps its
-/// own, and `INFO stats` is the honest source for a store several
-/// processes are writing to.
+/// There are no [`CacheStats`](crate::CacheStats) here; use Redis
+/// `INFO stats`.
 pub struct RedisCache {
     client: Client,
     default_ttl: Option<Duration>,

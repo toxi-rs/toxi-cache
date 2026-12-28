@@ -1,12 +1,8 @@
-//! # Toxi Cache
+//! # toxi-cache
 //!
 //! An async [`Cache`] trait with two backends: [`MemoryCache`], in process
-//! and bounded, and [`RedisCache`], shared and persistent. Values go
-//! through serde, so you get back the type you put in.
-//!
-//! The [README] is the tutorial. This page is the map.
-//!
-//! [README]: https://github.com/toxi-rs/toxi-cache/blob/main/README.md
+//! and size limited, and [`RedisCache`], shared between processes. Values
+//! go through serde, so you get back the type you stored.
 //!
 //! ```rust
 //! use std::time::Duration;
@@ -25,42 +21,34 @@
 //!
 //! ## Backends
 //!
-//! | Backend | Shared between processes | Survives a restart | Bounded |
-//! |---------|--------------------------|--------------------|---------|
-//! | [`MemoryCache`] | No | No | [`DEFAULT_CAPACITY`] entries, then it evicts |
-//! | [`RedisCache`] | Yes | Redis durability | By Redis `maxmemory` |
-//!
-//! [`MemoryCache`] holds [`DEFAULT_CAPACITY`] entries and evicts to stay
-//! there, because cache keys usually come from somewhere a user can reach.
-//! Pick your own ceiling and policy with the builder:
+//! | Backend | Shared between processes | Survives a restart | Size limit |
+//! |---------|--------------------------|--------------------|------------|
+//! | [`MemoryCache`] | No | No | [`DEFAULT_CAPACITY`] entries |
+//! | [`RedisCache`] | Yes | Yes | Redis `maxmemory` |
 //!
 //! ```rust
 //! use toxi_cache::{EvictionPolicy, MemoryCache};
 //!
-//! # fn main() {
 //! let cache = MemoryCache::builder()
 //!     .capacity(50_000)
 //!     .eviction(EvictionPolicy::Lru)
 //!     .build();
 //! # let _ = cache;
-//! # }
 //! ```
 //!
-//! ## Things that are easy to miss
+//! ## Good to know
 //!
-//! - `None` for a TTL means the backend's default, one hour on both, not
-//!   "no expiry". [`MemoryCacheBuilder::without_default_ttl`] changes that.
+//! - A `None` TTL means the backend default of one hour, not "no expiry".
+//!   [`MemoryCacheBuilder::without_default_ttl`] changes that.
 //! - A TTL of `Some(Duration::ZERO)` is [`CacheError::InvalidTtl`].
-//! - [`Cache`] is not object safe: `get` and `set` are generic over the
-//!   value, so there is no `dyn Cache`. Take `&C where C: Cache`.
-//! - [`MemoryCache::remember`] is on the type, not the trait, and is the
-//!   only thing here that stops a herd of concurrent misses recomputing
-//!   the same cold key at once.
-//! - [`RedisCache::flush`] is `FLUSHDB`, which empties the whole database.
+//! - There is no `dyn Cache`. Take `C: Cache` as a generic parameter.
+//! - [`MemoryCache::remember`] computes a missing value once, even when
+//!   many tasks ask for it at the same time.
+//! - [`RedisCache::flush`] empties the whole Redis database. Use
+//!   [`NamespacedCache`] to clear only your own keys.
 //! - [`CacheStats`] comes from [`MemoryCache`] only.
 //!
-//! Caching whole HTTP responses is `toxi-middleware`'s `CacheLayer`, not
-//! this crate.
+//! To cache whole HTTP responses, use `CacheLayer` from `toxi-middleware`.
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -202,8 +190,7 @@ pub trait Cache: Send + Sync {
 /// # }
 /// ```
 ///
-/// [`RedisCache`] has none of this. Redis keeps its own, and `INFO stats`
-/// is the honest source for a store several processes are writing to.
+/// [`RedisCache`] has no stats. Use Redis `INFO stats` instead.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CacheStats {
     /// `get` calls that found a live entry.
@@ -339,8 +326,7 @@ mod tests {
     }
 }
 
-/// The README is compiled by `cargo test --doc`, so an example that stops
-/// compiling fails the build rather than the reader.
+// README and docs/ examples run as doctests.
 #[cfg(doctest)]
 mod prose {
     #[doc = include_str!("../README.md")]
