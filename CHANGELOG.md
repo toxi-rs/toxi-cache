@@ -25,6 +25,7 @@ which remains the full documentation hub.
 
 - **Breaking:** `CacheStats` has an `evictions` field, so struct literals need it.
 - **Breaking:** moved to 4.x with the rest of the framework.
+- The minimum supported Rust version is now 1.89.
 
 ## 3.1.3 - 2026-12-17
 
