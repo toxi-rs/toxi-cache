@@ -15,5 +15,9 @@ jobs:
           channel: stable
       - name: Check all targets
         run: cargo check --all-targets
+      - name: Check with Redis
+        run: cargo check --all-targets --features redis
       - name: Run tests
         run: cargo test
+      - name: Run tests with Redis, README included
+        run: cargo test --features redis

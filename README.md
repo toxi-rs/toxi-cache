@@ -1,7 +1,7 @@
 # toxi-cache
 
-An async cache for Toxi apps, with an in-memory backend and a Redis
-backend behind one `Cache` trait. Values go through serde, so you get back
+An async cache for Toxi apps, with an in-memory backend and, behind the
+`redis` feature, a Redis backend, both behind one `Cache` trait. Values go through serde, so you get back
 the type you stored.
 
 ## Install
@@ -17,7 +17,19 @@ Or through the facade:
 toxi = { version = "4", features = ["cache"] }
 ```
 
-No feature flags. Both backends are always available.
+## Features
+
+| Feature | Default | What it adds |
+|---|---|---|
+| `redis` | off | `RedisCache`, and the `redis` crate with it |
+
+`MemoryCache` is always there. For Redis:
+
+```toml
+toxi-cache = { version = "4", features = ["redis"] }
+# or through the facade
+toxi = { version = "4", features = ["cache-redis"] }
+```
 
 ## Quick start
 
@@ -49,7 +61,7 @@ backends implement all of them.
 | Backend | Shared between processes | Survives a restart | Size limit |
 |---|---|---|---|
 | `MemoryCache` | No | No | 10,000 entries by default |
-| `RedisCache` | Yes | Yes | Redis `maxmemory` |
+| `RedisCache` (`redis` feature) | Yes | Yes | Redis `maxmemory` |
 
 Use `MemoryCache` for values you can recompute. Use `RedisCache` when
 several instances must see the same cache.
@@ -151,6 +163,8 @@ set. Raise `capacity`. Only `MemoryCache` has stats; use Redis `INFO stats`
 for Redis.
 
 ## Redis
+
+With the `redis` feature on:
 
 ```rust,no_run
 use std::time::Duration;

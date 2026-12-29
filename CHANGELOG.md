@@ -23,6 +23,8 @@ which remains the full documentation hub.
 
 ### Changed
 
+- **Breaking:** `RedisCache`, the `redis` module and `CacheError::Redis` are behind the new `redis` feature, off by default. A default build is `MemoryCache` only and does not compile the `redis` crate. Add `features = ["redis"]`, or `cache-redis` on the facade.
+- tokio is taken with only the `sync` and `time` features.
 - **Breaking:** `CacheStats` has an `evictions` field, so struct literals need it.
 - **Breaking:** moved to 4.x with the rest of the framework.
 - The minimum supported Rust version is now 1.89.

@@ -1,8 +1,9 @@
 //! # toxi-cache
 //!
 //! An async [`Cache`] trait with two backends: [`MemoryCache`], in process
-//! and size limited, and [`RedisCache`], shared between processes. Values
-//! go through serde, so you get back the type you stored.
+//! and size limited, and `RedisCache`, shared between processes, behind the
+//! `redis` feature. Values go through serde, so you get back the type you
+//! stored.
 //!
 //! ```rust
 //! use std::time::Duration;
@@ -24,7 +25,7 @@
 //! | Backend | Shared between processes | Survives a restart | Size limit |
 //! |---------|--------------------------|--------------------|------------|
 //! | [`MemoryCache`] | No | No | [`DEFAULT_CAPACITY`] entries |
-//! | [`RedisCache`] | Yes | Yes | Redis `maxmemory` |
+//! | `RedisCache` (feature `redis`) | Yes | Yes | Redis `maxmemory` |
 //!
 //! ```rust
 //! use toxi_cache::{EvictionPolicy, MemoryCache};
@@ -44,7 +45,7 @@
 //! - There is no `dyn Cache`. Take `C: Cache` as a generic parameter.
 //! - [`MemoryCache::remember`] computes a missing value once, even when
 //!   many tasks ask for it at the same time.
-//! - [`RedisCache::flush`] empties the whole Redis database. Use
+//! - `RedisCache::flush` empties the whole Redis database. Use
 //!   [`NamespacedCache`] to clear only your own keys.
 //! - [`CacheStats`] comes from [`MemoryCache`] only.
 //!
@@ -58,10 +59,12 @@ use thiserror::Error;
 mod memory;
 mod store;
 
-/// Redis cache backend.
+/// Redis cache backend, behind the `redis` feature.
+#[cfg(feature = "redis")]
 pub mod redis;
 
 /// Re-export of [`RedisCache`].
+#[cfg(feature = "redis")]
 pub use crate::redis::RedisCache;
 
 pub use crate::memory::{EvictionPolicy, MemoryCache, MemoryCacheBuilder, DEFAULT_CAPACITY};
@@ -79,6 +82,7 @@ pub enum CacheError {
     #[error("serialization error: {0}")]
     Serde(#[from] serde_json::Error),
     /// Redis error
+    #[cfg(feature = "redis")]
     #[error("redis error: {0}")]
     Redis(#[from] ::redis::RedisError),
     /// The backend cannot do what was asked of it.
@@ -91,7 +95,7 @@ pub type Result<T> = std::result::Result<T, CacheError>;
 
 /// What every cache backend can do.
 ///
-/// Implemented here by [`MemoryCache`] and [`RedisCache`], and meant to be
+/// Implemented here by [`MemoryCache`] and `RedisCache`, and meant to be
 /// implemented outside this crate too.
 ///
 /// # Not object safe
@@ -151,7 +155,7 @@ pub trait Cache: Send + Sync {
 
     /// Drop everything.
     ///
-    /// On [`RedisCache`] this is `FLUSHDB`, which empties the whole Redis
+    /// On `RedisCache` this is `FLUSHDB`, which empties the whole Redis
     /// database rather than only the keys this cache wrote.
     async fn flush(&self) -> Result<()>;
 
@@ -190,7 +194,7 @@ pub trait Cache: Send + Sync {
 /// # }
 /// ```
 ///
-/// [`RedisCache`] has no stats. Use Redis `INFO stats` instead.
+/// `RedisCache` has no stats. Use Redis `INFO stats` instead.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CacheStats {
     /// `get` calls that found a live entry.
@@ -326,9 +330,11 @@ mod tests {
     }
 }
 
-// README and docs/ examples run as doctests.
+// README and docs/ examples run as doctests. The README has a Redis
+// section, so it needs the feature.
 #[cfg(doctest)]
 mod prose {
+    #[cfg(feature = "redis")]
     #[doc = include_str!("../README.md")]
     pub struct Readme;
 
