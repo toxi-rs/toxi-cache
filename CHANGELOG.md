@@ -6,6 +6,8 @@ which remains the full documentation hub.
 
 ## 4.0.0 - 2026-12-20
 
+The default build is the memory cache only, with Redis behind a feature, and a namespaced cache flushes only its own keys.
+
 ### Security
 
 - `NamespacedCache::flush` clears only that namespace, through the new `Cache::flush_prefix`. A backend without `flush_prefix` returns `CacheError::Unsupported` instead of clearing everything. On Redis it uses `SCAN` and `DEL`.
