@@ -186,6 +186,70 @@ let user: Option<String> = cache.get("user:1").await?;
 Values are stored as JSON. TTLs are rounded down to whole seconds, with a
 minimum of one second.
 
+### Plain values and other Redis commands
+
+`RedisCache` also has methods that store plain Redis values, for keys
+another service reads or for Redis data types the `Cache` trait does not
+cover:
+
+```rust,no_run
+use std::time::Duration;
+use toxi_cache::RedisCache;
+
+# #[tokio::main]
+# async fn main() -> Result<(), Box<dyn std::error::Error>> {
+let cache = RedisCache::new("redis://127.0.0.1/")?;
+
+// stored as abc, not "abc"
+cache.set_raw("feature:flag", "abc", None).await?;
+let flag: Option<String> = cache.get_raw("feature:flag").await?;
+
+// SET NX: true only for the first caller, so it works as a lock
+let got_it = cache.set_raw_nx("lock:report", "worker-1", Some(Duration::from_secs(30))).await?;
+
+// counters
+let hits = cache.incr("hits:today", 1).await?;
+cache.expire("hits:today", Duration::from_secs(86_400)).await?;
+
+// sorted sets
+cache.zadd("leaderboard", "alice", 42.0).await?;
+let top: Vec<(String, f64)> = cache.zrange_withscores("leaderboard", 0, 9).await?;
+
+// lists: BLPOP waits on a connection of its own
+cache.rpush("tasks", &["a", "b"]).await?;
+let next = cache.blpop(&["tasks"], Duration::from_secs(5)).await?;
+
+// several commands in one round trip
+let mut pipe = redis::pipe();
+pipe.atomic().incr("visits", 1).expire("visits", 60).ignore();
+let (visits,): (i64,) = cache.pipeline(&pipe).await?;
+
+// anything else, on the shared connection
+let mut conn = cache.connection().await?;
+let size: u64 = redis::cmd("DBSIZE").query_async(&mut conn).await?;
+# let _ = (flag, got_it, hits, top, next, visits, size);
+# Ok(())
+# }
+```
+
+| Method | Redis |
+|---|---|
+| `get_raw`, `set_raw` | `GET`, `SET` / `SETEX`, no JSON |
+| `set_raw_nx`, `set_nx` | `SET NX`, plain or JSON |
+| `incr`, `expire`, `ttl` | `INCRBY`, `EXPIRE`, `TTL` |
+| `zadd`, `zrange`, `zrange_withscores`, `zrem` | sorted sets |
+| `rpush`, `blpop` | lists |
+| `pipeline` | `MULTI`/pipelines from `redis::pipe()` |
+| `connection`, `client` | the underlying `redis` connection and client |
+
+`redis::pipe()` and `redis::cmd` come from the `redis` crate, which is also
+reachable as `toxi_cache::redis::driver` if you do not depend on it
+yourself.
+
+`set_raw` and `set_raw_nx` use the default TTL when you pass `None`, like
+`set`. A counter from `incr` reads back with `get::<i64>` too, since a
+number is the same in JSON.
+
 `RedisCache::flush` empties the whole Redis database. To clear only your
 own keys, use a `NamespacedCache` (below) and flush that.
 

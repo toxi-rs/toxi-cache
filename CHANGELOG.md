@@ -4,6 +4,14 @@ Per-crate history extracted from the monolith changelog
 ([toxi-rs/toxi-cache](https://github.com/toxi-rs/toxi-cache/blob/main/CHANGELOG.md)),
 which remains the full documentation hub.
 
+## Unreleased
+
+### Added
+
+- `RedisCache::get_raw` and `set_raw` store plain strings, so a key another service reads holds `abc` rather than `"abc"`.
+- `RedisCache::set_nx` and `set_raw_nx` (`SET NX`), `incr`, `expire`, `ttl`, `zadd`, `zrange`, `zrange_withscores`, `zrem`, `rpush`, `blpop` (on its own connection) and `pipeline`.
+- `RedisCache::connection` and `client` give you the underlying `redis` connection and client for any other command.
+
 ## 4.0.0 - 2026-12-20
 
 The default build is the memory cache only, with Redis behind a feature, and a namespaced cache flushes only its own keys.

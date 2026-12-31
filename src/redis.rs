@@ -1,7 +1,8 @@
 //! The Redis backend, shared between processes.
 //!
-//! Values are stored as JSON strings. One connection is opened on first
-//! use and shared.
+//! Values go through the [`Cache`] trait as JSON strings. The raw
+//! methods (`get_raw`, `set_raw`, `incr`, `zadd`, ...) store plain Redis
+//! values. One connection is opened on first use and shared.
 
 use async_trait::async_trait;
 use redis::{Client, AsyncCommands};
@@ -9,6 +10,12 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use tokio::sync::OnceCell;
 use crate::{validate_cache_key, validate_ttl, Cache, Result};
+
+mod commands;
+
+/// The `redis` crate this backend is built on, for pipelines and commands
+/// of your own without adding it as a dependency yourself.
+pub use ::redis as driver;
 
 /// A cache backed by Redis.
 ///
@@ -69,19 +76,6 @@ impl RedisCache {
             default_ttl: Some(ttl),
             conn: OnceCell::new(),
         })
-    }
-
-    /// Return the shared connection, establishing it on first use.
-    /// `MultiplexedConnection` is cheap to clone and safe to share
-    /// across tasks, so all operations multiplex over one socket.
-    async fn connection(&self) -> Result<redis::aio::MultiplexedConnection> {
-        self.conn
-            .get_or_try_init(|| async {
-                self.client.get_multiplexed_async_connection().await
-            })
-            .await
-            .cloned()
-            .map_err(crate::CacheError::from)
     }
 }
 
